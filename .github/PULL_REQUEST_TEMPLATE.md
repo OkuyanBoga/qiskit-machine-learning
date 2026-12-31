@@ -7,6 +7,7 @@
 ✅ I have added the tests to cover my changes.
 ✅ I have updated the documentation accordingly.
 ✅ I have read the CONTRIBUTING document.
+✅ I have read AI_POLICY.md and disclosed any AI assistance below.
 -->
 
 ### Summary
