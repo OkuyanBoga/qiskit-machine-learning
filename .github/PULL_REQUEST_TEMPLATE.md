@@ -16,3 +16,6 @@
 ### Details and comments
 
 
+### AI Disclosure
+
+<!-- If you used AI, name each tool and describe the extent of its use. See AI_POLICY.md. -->
