@@ -1,3 +1,5 @@
+<!-- (C) Copyright UKRI-STFC (Hartree Centre) 2026. -->
+
 # AI Usage Policy
 
 - **All AI usage in any form must be disclosed.** You must state

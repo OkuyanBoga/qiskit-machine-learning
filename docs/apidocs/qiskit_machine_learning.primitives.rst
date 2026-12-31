@@ -1,4 +1,6 @@
-﻿.. _qiskit-machine-learning-primitives:
+﻿.. (C) Copyright UKRI-STFC (Hartree Centre) 2026.
+
+.. _qiskit-machine-learning-primitives:
 
 .. automodule:: qiskit_machine_learning.primitives
     :no-members:

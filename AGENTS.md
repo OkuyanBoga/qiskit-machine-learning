@@ -1,3 +1,5 @@
+<!-- (C) Copyright UKRI-STFC (Hartree Centre) 2026. -->
+
 # Agent Development Guide
 
 A file for [guiding coding agents](https://agents.md/).

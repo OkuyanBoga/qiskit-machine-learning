@@ -1,4 +1,6 @@
-﻿.. _qiskit-machine-learning-state_fidelities:
+﻿.. (C) Copyright UKRI-STFC (Hartree Centre) 2026.
+
+.. _qiskit-machine-learning-state_fidelities:
 
 .. automodule:: qiskit_machine_learning.state_fidelities
    :no-members:

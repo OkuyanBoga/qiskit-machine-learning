@@ -1,3 +1,4 @@
+# (C) Copyright UKRI-STFC (Hartree Centre) 2026.
 qiskit>=2.0,<3
 numpy>=2.0
 scipy>=1.4

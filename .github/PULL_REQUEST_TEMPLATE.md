@@ -1,4 +1,5 @@
 <!--
+(C) Copyright UKRI-STFC (Hartree Centre) 2026.
 ⚠️ If you do not respect this template, your pull request will be closed.
 ⚠️ Your pull request title should be short detailed and understandable for all.
 ⚠️ For user-facing changes, add a release note under releasenotes/notes/ as described in CONTRIBUTING.md.
