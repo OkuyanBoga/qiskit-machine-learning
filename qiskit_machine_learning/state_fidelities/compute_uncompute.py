@@ -28,6 +28,7 @@ from qiskit.transpiler.passmanager import PassManager
 
 from ..algorithm_job import AlgorithmJob
 from ..exceptions import AlgorithmError
+from ..utils.adjust_num_qubits import _num_virtual_qubits
 from .base_state_fidelity import BaseStateFidelity
 from .state_fidelity_result import StateFidelityResult
 
@@ -168,10 +169,7 @@ class ComputeUncompute(BaseStateFidelity):
         sampler_job = self._sampler.run(
             [(circuits[i], values[i]) for i in range(len(circuits))], **opts.__dict__
         )
-        if hasattr(circuits[0].layout, "_input_qubit_count"):
-            _len_quasi_dist = circuits[0].layout._input_qubit_count
-        else:
-            _len_quasi_dist = circuits[0].num_qubits
+        _len_quasi_dist = _num_virtual_qubits(circuits[0])
         local_opts = opts.__dict__
         return AlgorithmJob(
             ComputeUncompute._call,
