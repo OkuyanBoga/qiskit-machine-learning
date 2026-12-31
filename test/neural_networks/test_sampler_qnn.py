@@ -21,10 +21,10 @@ from test import QiskitMachineLearningTestCase
 
 import numpy as np
 from ddt import ddt, idata
-from qiskit.circuit import Parameter, QuantumCircuit
+from qiskit.circuit import ClassicalRegister, Parameter, QuantumCircuit
 from qiskit.circuit.library import real_amplitudes, zz_feature_map
 
-# from qiskit.primitives import StatevectorSampler as Sampler
+from qiskit.primitives import StatevectorSampler
 from qiskit.providers.fake_provider import GenericBackendV2
 from qiskit.transpiler.preset_passmanagers import generate_preset_pass_manager
 
@@ -440,6 +440,72 @@ class TestSamplerQNN(QiskitMachineLearningTestCase):
             np.testing.assert_array_almost_equal(backward_qc[0], backward_qnn_qc[0])
             # Test if weights grad is identical
             np.testing.assert_array_almost_equal(backward_qc[1], backward_qnn_qc[1])
+
+    def test_pass_manager_measurements(self):
+        """Noncontiguous physical qubits still write to the original classical bits."""
+        pm = generate_preset_pass_manager(
+            backend=self.backend, optimization_level=1, initial_layout=[5, 7]
+        )
+        angle = Parameter("x")
+        for measured in (True, False):
+            with self.subTest(measured=measured):
+                circuit = QuantumCircuit(2)
+                circuit.ry(angle, 0)
+                if measured:
+                    circuit.measure_all()
+                qnn = SamplerQNN(
+                    circuit=circuit,
+                    input_params=[angle],
+                    sampler=StatevectorSampler(default_shots=64, seed=17),
+                    pass_manager=pm,
+                    input_gradients=True,
+                )
+                rows = qnn.forward([[0], [np.pi]], [])
+                np.testing.assert_array_equal(rows, [[1, 0, 0, 0], [0, 1, 0, 0]])
+                grad, _ = qnn.backward([[np.pi / 2]], [])
+                np.testing.assert_allclose(grad[0, :, 0], [-0.5, 0.5, 0, 0])
+                self.assertEqual(circuit.num_clbits, 2 if measured else 0)
+
+    def test_register_order(self):
+        """Keep classical bit order for batched values and parameter shifts."""
+        circuit = QuantumCircuit(2)
+        circuit.add_register(ClassicalRegister(1, "left"), ClassicalRegister(1, "right"))
+        circuit.ry(Parameter("x"), 0)
+        circuit.measure([0, 1], [1, 0])
+        self._check_readout(circuit, [0, 0, 1, 0])
+
+    def test_unused_classical_bit(self):
+        """A measurement into the second classical bit must not lose probability mass."""
+        circuit = QuantumCircuit(1, 2)
+        circuit.ry(Parameter("x"), 0)
+        circuit.measure(0, 1)
+        self._check_readout(circuit, [0, 1])
+
+    def test_measured_after_transpilation(self):
+        """A full physical readout must exclude ancillary qubits."""
+        circuit = QuantumCircuit(2)
+        circuit.ry(Parameter("x"), 0)
+        pm = generate_preset_pass_manager(
+            backend=self.backend, optimization_level=1, initial_layout=[7, 5]
+        )
+        physical = pm.run(circuit)
+        physical.measure_all()
+        self._check_readout(physical, [0, 1, 0, 0])
+
+    def _check_readout(self, circuit, at_pi):
+        for sampler in (Sampler(), StatevectorSampler(default_shots=64, seed=17)):
+            with self.subTest(sampler=type(sampler).__name__):
+                qnn = SamplerQNN(
+                    circuit=circuit,
+                    input_params=list(circuit.parameters),
+                    sampler=sampler,
+                    input_gradients=True,
+                )
+                at_zero = np.eye(len(at_pi))[0]
+                rows = qnn.forward([[0], [np.pi]], [])
+                np.testing.assert_array_equal(rows, [at_zero, at_pi])
+                grad, _ = qnn.backward([[np.pi / 2]], [])
+                np.testing.assert_allclose(grad[0, :, 0], (at_pi - at_zero) / 2)
 
     def test_postprocess_with_transpiled_layout(self):
         """Test that _postprocess correctly marginalizes ancilla qubits

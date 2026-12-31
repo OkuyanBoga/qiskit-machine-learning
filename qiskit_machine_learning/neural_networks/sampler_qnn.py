@@ -37,6 +37,7 @@ from ..gradients import (
     ParamShiftSamplerGradient,
     SamplerGradientResult,
 )
+from ..utils.adjust_num_qubits import _num_virtual_qubits
 from .neural_network import NeuralNetwork
 
 if _optionals.HAS_SPARSE:
@@ -67,6 +68,10 @@ class SamplerQNN(NeuralNetwork):
     The output can be set up in different formats, and an optional post-processing step
     can be used to interpret or map the sampler's raw output in a particular context (e.g. mapping
     the resulting bitstring to match the number of classes) via an ``interpret`` function.
+
+    Counts and gradients follow the classical measurement order. When a pass manager
+    is supplied for an unmeasured circuit, measurements are added before transpilation
+    so that ancillas do not enlarge the output.
 
     The ``output_shape`` parameter defines the shape of the output array after applying the
     interpret function, and can be set following the guidelines below.
@@ -197,18 +202,15 @@ class SamplerQNN(NeuralNetwork):
             sampler = Sampler()
 
         self.sampler = sampler
-        if hasattr(circuit.layout, "_input_qubit_count"):
-            self.num_virtual_qubits = circuit.layout._input_qubit_count
-        else:
-            if pass_manager is None:
-                self.num_virtual_qubits = circuit.num_qubits
-            else:
-                circuit = pass_manager.run(circuit)
-                if hasattr(circuit.layout, "_input_qubit_count"):
-                    self.num_virtual_qubits = circuit.layout._input_qubit_count
-                else:
-                    self.num_virtual_qubits = circuit.num_qubits
-
+        logical_circuit = None
+        if circuit.layout is None and pass_manager is not None:
+            if not circuit.num_clbits:
+                circuit = circuit.measure_all(inplace=False)
+            if gradient is None:
+                # Parameter shifts are transpiled by the default gradient's pass manager.
+                logical_circuit = circuit
+            circuit = pass_manager.run(circuit)
+        self.num_virtual_qubits = _num_virtual_qubits(circuit)
         self._org_circuit = circuit
 
         self._input_params = list(input_params) if input_params is not None else []
@@ -239,6 +241,27 @@ class SamplerQNN(NeuralNetwork):
             circuit = circuit.copy()
             circuit.measure_all()
         self._circuit = self._reparameterize_circuit(circuit, input_params, weight_params)
+        if logical_circuit is not None:
+            self._gradient_circuit = self._reparameterize_circuit(
+                logical_circuit, input_params, weight_params
+            )
+        self._readout_bits = None
+        if circuit.num_clbits > self.num_virtual_qubits:
+            # A register may have unused slots, or include physical ancillas.
+            measured = {
+                circuit.find_bit(op.qubits[0]).index: circuit.find_bit(op.clbits[0]).index
+                for op in circuit.data
+                if op.operation.name == "measure"
+            }
+            if isinstance(sampler, Sampler) and sampler.options.default_shots is None:
+                # The exact sampler packs only measured bits into the result.
+                offsets = {bit: i for i, bit in enumerate(sorted(measured.values()))}
+                measured = {qubit: offsets[bit] for qubit, bit in measured.items()}
+            if circuit.layout is not None and len(measured) > self.num_virtual_qubits:
+                logical = circuit.layout.final_index_layout(filter_ancillas=True)
+                self._readout_bits = [measured[pos] for pos in logical if pos in measured]
+            else:
+                self._readout_bits = sorted(measured.values())
 
     @property
     def circuit(self) -> QuantumCircuit:
@@ -314,6 +337,12 @@ class SamplerQNN(NeuralNetwork):
             output_shape_ = (2**self.num_virtual_qubits,)
         return output_shape_
 
+    def _readout(self, outcome: int) -> int:
+        """Preserve classical bit order unless the readout includes physical ancillas."""
+        if getattr(self, "_readout_bits", None) is None:
+            return outcome
+        return sum(((outcome >> bit) & 1) << index for index, bit in enumerate(self._readout_bits))
+
     def _postprocess(
         self, num_samples: int, result: PrimitiveResult[SamplerPubResult]
     ) -> np.ndarray | SparseArray:
@@ -352,64 +381,17 @@ class SamplerQNN(NeuralNetwork):
             # last resort
             return int(k)
 
-        # SamplerV2: get per-parameter-set counts
-        # Prefer pub.data.get_counts(i); fall back to alternatives if not available.
+        # Register bits are classical. A physical layout does not renumber them.
+        data = pub.join_data()
         for i in range(num_samples):
-            counts_i = None
-            # new API
-            if hasattr(pub, "data") and hasattr(pub.data, "get_counts"):
-                counts_i = pub.data.get_counts(i)
-            # alternative field names some builds expose
-            if (
-                counts_i is None
-                and hasattr(pub.data, "meas")
-                and hasattr(pub.data.meas, "get_counts")
-            ):
-                counts_i = pub.data.meas.get_counts(i)
-
-            # absolute fallback (aggregated; avoids crash but will degrade accuracy)
-            if counts_i is None:
-                counts_i = pub.join_data().get_counts()
-
-            # normalize to probabilities
-            total_shots = sum(counts_i.values())
-            if total_shots == 0:
+            counts = data.get_counts(i) if data.shape else data.get_counts()
+            shots = sum(counts.values())
+            if not shots:
                 continue
-
-            # marginalize to logical qubit subspace
-            probs_i: dict[int, float] = {}
-            if hasattr(self._org_circuit, "layout") and self._org_circuit.layout is not None:
-                # circuit was transpiled: use the layout to find
-                # where each logical qubit ended up physically
-                physical_qubits = self._org_circuit.layout.final_index_layout(filter_ancillas=True)
-                for k, v in counts_i.items():
-                    key_int = _key_to_int(k)
-                    # extract only the bits at logical qubit positions
-                    logical_bits = tuple((key_int >> q) & 1 for q in physical_qubits)
-                    # reconstruct an integer in the logical qubit space
-                    logical_key = sum(b << idx for idx, b in enumerate(logical_bits))
-                    # accumulate probabilities (marginalize ancillas)
-                    probs_i[logical_key] = probs_i.get(logical_key, 0) + v / total_shots
-            else:
-                # no layout: circuit was not transpiled,
-                # keep original behavior
-                for k, v in counts_i.items():
-                    key_int = _key_to_int(k)
-                    if key_int < 2**self.num_virtual_qubits:
-                        probs_i[key_int] = v / total_shots
-
-            # map through interpret and write ONLY row i
-            for k_int, value in probs_i.items():
-                key = self._interpret(k_int)
-                if isinstance(key, Integral):
-                    idx = (int(key),)
-                else:
-                    idx = tuple(cast(Iterable[int], key))
-
-                if self._sparse:
-                    prob[(i, *idx)] += value
-                else:
-                    prob[(i, *idx)] += value
+            for outcome, count in counts.items():
+                key = self._interpret(self._readout(_key_to_int(outcome)))
+                idx = (int(key),) if isinstance(key, Integral) else tuple(cast(Iterable[int], key))
+                prob[(i, *idx)] += count / shots
 
         return prob.to_coo() if self._sparse else prob
 
@@ -454,7 +436,7 @@ class SamplerQNN(NeuralNetwork):
                         grad_index = i
 
                     # interpret integer and construct key
-                    key = self._interpret(k)
+                    key = self._interpret(self._readout(k))
                     if isinstance(key, Integral):
                         key = (sample, int(key), grad_index)
                     else:
@@ -509,12 +491,13 @@ class SamplerQNN(NeuralNetwork):
         input_grad, weights_grad = None, None
 
         if np.prod(parameter_values.shape) > 0:
-            circuits = [self._circuit] * num_samples
+            circuit = getattr(self, "_gradient_circuit", self._circuit)
+            circuits = [circuit] * num_samples
             job = None
             if self._input_gradients:
                 job = self.gradient.run(circuits, parameter_values)  # type: ignore[arg-type]
             elif len(parameter_values[0]) > self._num_inputs:
-                params = [self._circuit.parameters[self._num_inputs :]] * num_samples
+                params = [circuit.parameters[self._num_inputs :]] * num_samples
                 job = self.gradient.run(
                     circuits, parameter_values, parameters=params  # type: ignore[arg-type]
                 )
