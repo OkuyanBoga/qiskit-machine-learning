@@ -1,5 +1,3 @@
-.. (C) Copyright UKRI-STFC (Hartree Centre) 2026.
-
 Qiskit Machine Learning v0.8 Migration Guide
 ============================================
 

@@ -1,5 +1,3 @@
-<!-- (C) Copyright UKRI-STFC (Hartree Centre) 2026. -->
-
 # Qiskit Machine Learning
 
 [![License](https://img.shields.io/github/license/stfc/qiskit-machine-learning.svg?)](https://opensource.org/licenses/Apache-2.0) <!--- long-description-skip-begin -->

@@ -1,5 +1,3 @@
-<!-- (C) Copyright UKRI-STFC (Hartree Centre) 2026. -->
-
 # Contributing
 
 **We appreciate all kinds of help, so thank you!**

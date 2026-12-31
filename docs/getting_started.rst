@@ -1,7 +1,5 @@
 :orphan:
 
-.. (C) Copyright UKRI-STFC (Hartree Centre) 2026.
-
 ###############
 Getting started
 ###############

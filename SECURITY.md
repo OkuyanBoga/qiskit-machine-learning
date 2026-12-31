@@ -1,5 +1,3 @@
-<!-- (C) Copyright UKRI-STFC (Hartree Centre) 2026. -->
-
 # Security Policy
 
 ## Supported Versions
