@@ -1,0 +1,14 @@
+---
+features:
+  - |
+    :class:`~qiskit_machine_learning.neural_networks.EstimatorQNN` and
+    :class:`~qiskit_machine_learning.neural_networks.SamplerQNN` can apply a shared
+    trainable circuit to a batch of different preparations on the same number of
+    qubits. Leave ``input_params`` unset and pass bound circuits,
+    ``(circuit, parameter_values)`` pairs, statevectors or density matrices to
+    ``forward`` and ``backward``. Only the shared weights are differentiated.
+
+    :class:`~qiskit_machine_learning.connectors.TorchConnector` accepts the same
+    preparations. For a hardware target, pass the logical circuit and a
+    ``pass_manager`` to the QNN. Each preparation is compiled together with the
+    trainable circuit.

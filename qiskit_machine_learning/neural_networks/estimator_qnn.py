@@ -1,7 +1,7 @@
 # This code is part of a Qiskit project.
 #
 # (C) Copyright IBM 2022, 2026.
-# (C) Copyright UKRI-STFC (Hartree Centre) 2024, 2026.
+# (C) Copyright UKRI-STFC (Hartree Centre) 2024, 2027.
 #
 # This code is licensed under the Apache License, Version 2.0. You may
 # obtain a copy of this license in the LICENSE.txt file in the root directory
@@ -116,7 +116,9 @@ class EstimatorQNN(NeuralNetwork):
     ):
         r"""
         Args:
-            circuit: The quantum circuit to represent the neural network.
+            circuit: The quantum circuit to represent the neural network. For quantum
+                inputs, pass the logical trainable circuit and leave ``input_params``
+                unset. Each sample prepares the state before this circuit.
             estimator: The estimator used to compute neural network's results.
                 If ``None``, a default instance of the reference estimator,
                 :class:`~qiskit_machine_learning.primitives.Estimator`, will be used.
@@ -130,12 +132,11 @@ class EstimatorQNN(NeuralNetwork):
             gradient: The estimator gradient to be used for the backward pass.
                 If ``None``, a default instance of the estimator gradient,
                 :class:`~qiskit_machine_learning.gradients.ParamShiftEstimatorGradient`, will be used.
-            input_gradients: Determines whether to compute gradients with respect to input data.
-                Note that this parameter is ``False`` by default, and must be explicitly set to
-                ``True`` for a proper gradient computation when using
-                :class:`~qiskit_machine_learning.connectors.TorchConnector`.
+            input_gradients: Enable gradients for numeric inputs, for example when a
+                preceding PyTorch layer is trainable. Quantum preparations are fixed.
             default_precision: The default precision for the estimator if not specified during run.
             pass_manager: The pass manager to transpile the circuits, if necessary.
+                For quantum inputs, it compiles each preparation with the trainable circuit.
                 Defaults to ``None``, as some primitives do not need transpiled circuits.
         Raises:
             QiskitMachineLearningError: Invalid parameter values.
@@ -145,9 +146,11 @@ class EstimatorQNN(NeuralNetwork):
 
         self.estimator = estimator
 
+        self._pass_manager = pass_manager
+        use_logical_gradient = gradient is None and observables is None
         logical_circuit = None
         if circuit.layout is None and pass_manager is not None:
-            if gradient is None and observables is None:
+            if use_logical_gradient or not input_params:
                 logical_circuit = circuit
             circuit = pass_manager.run(circuit)
         self.num_virtual_qubits = _num_virtual_qubits(circuit)
@@ -156,9 +159,9 @@ class EstimatorQNN(NeuralNetwork):
         if observables is None:
             logical_z = SparsePauliOp("Z" * self.num_virtual_qubits)
             observables = logical_z.apply_layout(circuit.layout)
-            if logical_circuit is not None:
-                # The default gradient transpiles the shifted circuits and maps the observable.
-                self._gradient_observables = (logical_z,)
+            self._logical_observables = (logical_z,)
+            if logical_circuit is not None and use_logical_gradient:
+                self._gradient_observables = self._logical_observables
 
         if isinstance(observables, BaseOperator):
             observables = (observables,)
@@ -187,9 +190,11 @@ class EstimatorQNN(NeuralNetwork):
 
         self._circuit = self._reparameterize_circuit(circuit, input_params, weight_params)
         if logical_circuit is not None:
-            self._gradient_circuit = self._reparameterize_circuit(
+            self._logical_circuit = self._reparameterize_circuit(
                 logical_circuit, input_params, weight_params
             )
+            if use_logical_gradient:
+                self._gradient_circuit = self._logical_circuit
 
     @property
     def circuit(self) -> QuantumCircuit:
@@ -235,12 +240,25 @@ class EstimatorQNN(NeuralNetwork):
         self, input_data: np.ndarray | None, weights: np.ndarray | None
     ) -> np.ndarray | None:
         """Forward pass of the neural network."""
-        parameter_values_, num_samples = self._preprocess_forward(input_data, weights)
-
-        # Prepare circuit-observable-parameter tuples (PUBs)
-        circuit_observable_params = []
-        for observable in self._observables:
-            circuit_observable_params.append((self._circuit, observable, parameter_values_))
+        circuits, values, num_samples = self._circuit_batch(self._circuit, input_data, weights)
+        bindings = [values] if len(circuits) == 1 else values
+        mapped = (
+            input_data is not None and input_data.dtype == object and self._pass_manager is not None
+        )
+        observables = (
+            getattr(self, "_logical_observables", self._observables)
+            if mapped
+            else self._observables
+        )
+        circuit_observable_params = [
+            (
+                circuit,
+                observable.apply_layout(circuit.layout) if mapped else observable,
+                params,
+            )
+            for observable in observables
+            for circuit, params in zip(circuits, bindings)
+        ]
 
         # For BaseEstimatorV2, run the estimator using PUBs and specified precision
         job = self.estimator.run(circuit_observable_params, precision=self._default_precision)
@@ -276,7 +294,12 @@ class EstimatorQNN(NeuralNetwork):
     ) -> tuple[np.ndarray | None, np.ndarray]:
         """Backward pass of the network."""
         # prepare parameters in the required format
-        parameter_values, num_samples = self._preprocess_forward(input_data, weights)
+        circuit = getattr(self, "_gradient_circuit", self._circuit)
+        circuits, parameter_values, num_samples = self._circuit_batch(
+            circuit, input_data, weights, for_gradient=True
+        )
+        if len(circuits) == 1:
+            circuits = circuits * num_samples
 
         input_grad, weights_grad = None, None
 
@@ -284,9 +307,10 @@ class EstimatorQNN(NeuralNetwork):
             num_observables = self.output_shape[0]
             num_circuits = num_samples * num_observables
 
-            circuit = getattr(self, "_gradient_circuit", self._circuit)
             gradient_ops = getattr(self, "_gradient_observables", self._observables)
-            circuits = [circuit] * num_circuits
+            if input_data is not None and input_data.dtype == object:
+                gradient_ops = getattr(self, "_logical_observables", self._observables)
+            circuits = circuits * num_observables
             observables = [op for op in gradient_ops for _ in range(num_samples)]
             param_values = np.tile(parameter_values, (num_observables, 1))
 
@@ -297,7 +321,7 @@ class EstimatorQNN(NeuralNetwork):
                 job = self.gradient.run(circuits, observables, param_values)
 
             elif len(parameter_values[0]) > self._num_inputs:
-                params = [circuit.parameters[self._num_inputs :]] * num_circuits
+                params = [circuits[0].parameters[self._num_inputs :]] * num_circuits
                 job = self.gradient.run(circuits, observables, param_values, parameters=params)
 
             if job is not None:
