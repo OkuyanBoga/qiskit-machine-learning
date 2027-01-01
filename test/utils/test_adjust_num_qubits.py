@@ -1,7 +1,7 @@
 # This code is part of a Qiskit project.
 #
 # (C) Copyright IBM 2022, 2026.
-# (C) Copyright UKRI-STFC (Hartree Centre) 2024, 2026.
+# (C) Copyright UKRI-STFC (Hartree Centre) 2024, 2027.
 #
 # This code is licensed under the Apache License, Version 2.0. You may
 # obtain a copy of this license in the LICENSE.txt file in the root directory
@@ -14,6 +14,7 @@
 
 from test import QiskitMachineLearningTestCase
 import itertools
+from unittest.mock import patch
 from ddt import ddt, idata, unpack
 from qiskit import QuantumCircuit
 from qiskit.circuit.library import real_amplitudes, z_feature_map
@@ -41,14 +42,18 @@ class TestAdjustNumQubits(QiskitMachineLearningTestCase):
         )
 
     def test_incompatible_feature_map_ansatz(self):
-        """Test when feature map and ansatz are incompatible."""
-        self.assertRaises(
-            QiskitMachineLearningError,
-            derive_num_qubits_feature_map_ansatz,
-            None,
-            self.properties["z1"],
-            self.properties["ra2"],
-        )
+        """Reject different widths before composing either circuit onto extra qubits."""
+        with patch.object(QuantumCircuit, "compose") as compose:
+            with self.assertRaises(QiskitMachineLearningError):
+                derive_num_qubits_feature_map_ansatz(
+                    feature_map=self.properties["z1"], ansatz=self.properties["ra2"]
+                )
+            compose.assert_not_called()
+
+    def test_num_qubits_smaller_than_circuit(self):
+        """An explicit qubit count cannot be silently overridden by a larger circuit."""
+        with self.assertRaisesRegex(QiskitMachineLearningError, "feature_map=2.*num_qubits=1"):
+            derive_num_qubits_feature_map_ansatz(1, self.properties["z2"])
 
     @idata(
         itertools.chain(

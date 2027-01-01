@@ -1,7 +1,7 @@
 # This code is part of a Qiskit project.
 #
 # (C) Copyright IBM 2018, 2026.
-# (C) Copyright UKRI-STFC (Hartree Centre) 2024, 2026.
+# (C) Copyright UKRI-STFC (Hartree Centre) 2024, 2027.
 #
 # This code is licensed under the Apache License, Version 2.0. You may
 # obtain a copy of this license in the LICENSE.txt file in the root directory
@@ -286,24 +286,11 @@ class TestVQC(QiskitMachineLearningTestCase):
         predict = classifier.predict(features[0, :])
         self.assertIn(predict, ["A", "B"])
 
-    @unittest.skip("Skip for now")
-    def test_circuit_extensions(self):
-        """Test VQC when the number of qubits is different compared to the feature map/ansatz."""
-
-        # Note: This first part is using the deprecated BlueprintCircuit based classes to
-        # ensure the auto-adjust continues to work as expected until its gone/removed.
-        num_qubits = 2
-        classifier = VQC(
-            num_qubits=num_qubits,
-            feature_map=z_feature_map(1),
-            ansatz=real_amplitudes(1),
-        )
-        self.assertEqual(classifier.feature_map.num_qubits, num_qubits)
-        self.assertEqual(classifier.ansatz.num_qubits, num_qubits)
-
+    def test_reject_padding(self):
+        """A larger num_qubits must not pad two matching circuits."""
         with self.assertRaises(QiskitMachineLearningError):
             _ = VQC(
-                num_qubits=num_qubits,
+                num_qubits=2,
                 feature_map=z_feature_map(1),
                 ansatz=real_amplitudes(1),
             )

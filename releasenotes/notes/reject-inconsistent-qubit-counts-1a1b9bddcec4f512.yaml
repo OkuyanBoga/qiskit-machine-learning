@@ -1,0 +1,10 @@
+---
+upgrade:
+  - |
+    :func:`~qiskit_machine_learning.circuit.library.qnn_circuit`,
+    :class:`~qiskit_machine_learning.algorithms.VQC` and
+    :class:`~qiskit_machine_learning.algorithms.VQR` now raise
+    :class:`~qiskit_machine_learning.QiskitMachineLearningError` when the supplied
+    qubit counts disagree. Previously, a conflicting ``num_qubits`` could be
+    ignored or cause both circuits to be padded. Omit ``num_qubits`` and pass
+    a feature map and ansatz with matching widths.
