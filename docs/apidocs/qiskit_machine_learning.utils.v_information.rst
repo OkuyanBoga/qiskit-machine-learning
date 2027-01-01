@@ -50,7 +50,7 @@ out of this step.
 To try several budgets, draw the largest subset once and take the first
 ``k`` indices for each smaller budget.
 
-The :doc:`Wisconsin tutorial <../tutorials/15_v_information>` shows how to
-obtain class probabilities from
-:class:`~qiskit_machine_learning.neural_networks.SamplerQNN` with 1,024 shots,
-select 16 training rows and compare macro F1 over ten runs.
+See *Informed Sampling for Quantum Classifiers* in the
+:doc:`tutorial gallery <../tutorials/index>` for a Wisconsin dataset example.
+It uses :class:`~qiskit_machine_learning.neural_networks.SamplerQNN` with
+1,024 shots to select 16 training rows and compare macro F1 over ten runs.
