@@ -2,7 +2,7 @@
 # This code is part of a Qiskit project.
 #
 # (C) Copyright IBM 2020, 2026.
-# (C) Copyright UKRI-STFC (Hartree Centre) 2024, 2026.
+# (C) Copyright UKRI-STFC (Hartree Centre) 2024, 2027.
 #
 # This code is licensed under the Apache License, Version 2.0. You may
 # obtain a copy of this license in the LICENSE.txt file in the root directory
@@ -46,21 +46,12 @@ def discover_files(code_paths, exclude_folders):
     return out_paths
 
 
-def get_years(line):
-    """Return first and last year for copyright line"""
-    curr_years = []
-    for word in line.strip().split():
-        for year in word.strip().split(","):
-            if year.startswith("20") and len(year) >= 4:
-                try:
-                    curr_years.append(int(year[0:4]))
-                except ValueError:
-                    pass
-    if len(curr_years) > 1:
-        return curr_years[0], curr_years[1]
-    if len(curr_years) == 1:
-        return curr_years[0], curr_years[0]
-    return None, None
+def get_years(line, prefix):
+    """Return the first and last year of a correctly formatted notice."""
+    match = re.fullmatch(re.escape(prefix) + r"(20\d\d)(?:, (20\d\d))?\.\n?", line)
+    if not match:
+        return None, None
+    return int(match[1]), int(match[2] or match[1])
 
 
 def validate_header(file_path):
@@ -81,7 +72,7 @@ def validate_header(file_path):
     with open(file_path, encoding="utf8") as code_file:
         lines = code_file.readlines()
 
-    stfc_year = 2024
+    ibm_last_year = 2026
     count = 0
     start = 0
     reason = None
@@ -102,23 +93,31 @@ def validate_header(file_path):
         reason = f"Header up to copyright line does not match: {header}"
         passed = False
 
-    if passed and not lines[start + 2].startswith("# (C) Copyright IBM 20"):
-        reason = "Header IBM copyright line not found"
-        passed = False
+    if not passed:
+        return file_path, False, reason
 
-    _, ibm_last_year = get_years(lines[start + 2])
-    if passed and ibm_last_year >= stfc_year:
-        if not lines[start + 3].startswith("# (C) Copyright UKRI-STFC (Hartree Centre) 20"):
-            reason = "Header STFC copyright line not found"
-            passed = False
+    # Legacy files retain their IBM notice. New files from 2027 have only STFC.
+    idx = start + 2
+    ibm_prefix = "# (C) Copyright IBM "
+    stfc_prefix = "# (C) Copyright UKRI-STFC (Hartree Centre) "
+    earliest_stfc_year = ibm_last_year + 1
+    if idx < len(lines) and lines[idx].startswith(ibm_prefix):
+        first, last = get_years(lines[idx], ibm_prefix)
+        if first is None or not first <= last <= ibm_last_year:
+            return file_path, False, "Invalid IBM copyright years"
+        idx += 1
+        earliest_stfc_year = max(2024, first) if last >= 2024 else None
 
-        if passed and "".join(lines[start + 4 : start + 12]) != apache_text:
-            reason = f"Header apache text string doesn't match:\n {apache_text}"
-            passed = False
-    elif passed and ibm_last_year < stfc_year:
-        if "".join(lines[start + 3 : start + 11]) != apache_text:
-            reason = f"Header apache text string doesn't match:\n {apache_text}"
-            passed = False
+    if earliest_stfc_year is not None:
+        if idx >= len(lines) or not lines[idx].startswith(stfc_prefix):
+            return file_path, False, "Header STFC copyright line not found"
+        first, last = get_years(lines[idx], stfc_prefix)
+        if first is None or not earliest_stfc_year <= first <= last:
+            return file_path, False, "Invalid STFC copyright years"
+        idx += 1
+
+    if "".join(lines[idx : idx + 8]) != apache_text:
+        return file_path, False, f"Header apache text string doesn't match:\n {apache_text}"
 
     return file_path, passed, reason
 

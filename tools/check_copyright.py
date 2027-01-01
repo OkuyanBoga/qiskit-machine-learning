@@ -1,7 +1,7 @@
 # This code is part of a Qiskit project.
 #
 # (C) Copyright IBM 2020, 2026.
-# (C) Copyright UKRI-STFC (Hartree Centre) 2024, 2026.
+# (C) Copyright UKRI-STFC (Hartree Centre) 2024, 2027.
 #
 # This code is licensed under the Apache License, Version 2.0. You may
 # obtain a copy of this license in the LICENSE.txt file in the root directory
@@ -29,6 +29,7 @@ class CopyrightChecker:
     _UTF_STRING = "# -*- coding: utf-8 -*-"
     _IBM_COPYRIGHT_STRING = "# (C) Copyright IBM "
     _STFC_COPYRIGHT_STRING = "# (C) Copyright UKRI-STFC (Hartree Centre) "
+    _IBM_LAST_YEAR = 2026
     _STFC_COPYRIGHT_YEAR = 2024
 
     def __init__(self, root_dir: str, check: bool) -> None:
@@ -81,14 +82,14 @@ class CopyrightChecker:
         if err_str:
             raise builtins.Exception(err_str)
 
-        return out_str.splitlines()
+        return [os.path.normpath(path) for path in out_str.splitlines()]
 
     def _get_file_last_year(self, relative_path: str) -> int:
         last_year = None
         errors = []
         try:
             out_str, err_str = self._cmd_execute(
-                ["git", "log", "-1", "--format=%cI", relative_path]
+                ["git", "log", "-1", "--format=%cI", "--", relative_path]
             )
             last_year = CopyrightChecker._get_year_from_date(out_str)
             if err_str:
@@ -138,15 +139,15 @@ class CopyrightChecker:
             file_lines = None
             with open(file_path, "rt", encoding="utf8") as file:
                 file_lines = file.readlines()
-            for ibm_idx, line in enumerate(file_lines):
-                relative_path = os.path.relpath(file_path, self._root_dir)
+            relative_path = os.path.relpath(file_path, self._root_dir)
+            for idx, line in enumerate(file_lines):
                 if line.startswith(CopyrightChecker._UTF_STRING):
                     if self._check:
                         print(f"File contains utf-8 header: '{relative_path}'")
                     file_with_utf8 = True
-                    idx_utf8 = ibm_idx
+                    idx_utf8 = idx
 
-                if not line.startswith(CopyrightChecker._IBM_COPYRIGHT_STRING):
+                if not line.startswith((self._IBM_COPYRIGHT_STRING, self._STFC_COPYRIGHT_STRING)):
                     continue
 
                 file_has_header = True
@@ -154,23 +155,30 @@ class CopyrightChecker:
                 if relative_path in self._changed_files:
                     last_year = self._current_year
                 else:
-                    last_year = self._get_file_last_year(relative_path)
+                    # A new, untracked file has no Git history yet.
+                    last_year = self._get_file_last_year(relative_path) or self._current_year
 
-                ibm_start_year, _ = get_years(file_lines[ibm_idx])
-                ibm_line = new_line(self._IBM_COPYRIGHT_STRING, ibm_start_year, last_year)
+                stfc_idx = idx
+                earliest_stfc_year = self._IBM_LAST_YEAR + 1
+                if line.startswith(self._IBM_COPYRIGHT_STRING):
+                    ibm_start_year, _ = get_years(line)
+                    ibm_end_year = min(last_year, self._IBM_LAST_YEAR)
+                    if not ibm_start_year or ibm_start_year > ibm_end_year:
+                        print(f"Invalid IBM start year in '{relative_path}'. Check attribution.")
+                        return file_with_utf8, True, True
+                    ibm_line = new_line(self._IBM_COPYRIGHT_STRING, ibm_start_year, ibm_end_year)
+                    if line != ibm_line:
+                        if self._check:
+                            print(
+                                f"Wrong copyright year in '{relative_path}'. Expected {ibm_line.strip()}"
+                            )
+                        file_with_invalid_year = True
+                        line_changes.append(("replace", idx, ibm_line))
+                    stfc_idx += 1
+                    earliest_stfc_year = max(self._STFC_COPYRIGHT_YEAR, ibm_start_year)
 
-                if file_lines[ibm_idx] != ibm_line:
-                    if self._check:
-                        print(
-                            f"Wrong Copyright Year:'{relative_path}': ",
-                            f"Current:'{file_lines[ibm_idx][:-1]}' Correct:'{ibm_line[:-1]}'",
-                        )
-                    file_with_invalid_year = True
-                    line_changes.append(("replace", ibm_idx, ibm_line))
-
-                stfc_idx = ibm_idx + 1
-                stfc_missing = not file_lines[stfc_idx].startswith(
-                    CopyrightChecker._STFC_COPYRIGHT_STRING
+                stfc_missing = stfc_idx == len(file_lines) or not file_lines[stfc_idx].startswith(
+                    self._STFC_COPYRIGHT_STRING
                 )
 
                 if stfc_missing:
@@ -182,7 +190,9 @@ class CopyrightChecker:
                                 f"< _STFC_COPYRIGHT_YEAR {self._STFC_COPYRIGHT_YEAR}... skipping",
                             )
                     else:
-                        stfc_start_year = max(self._STFC_COPYRIGHT_YEAR, ibm_start_year)
+                        stfc_start_year = (
+                            last_year if last_year > self._IBM_LAST_YEAR else earliest_stfc_year
+                        )
                         stfc_line = new_line(
                             self._STFC_COPYRIGHT_STRING, stfc_start_year, last_year
                         )
@@ -190,16 +200,19 @@ class CopyrightChecker:
                         if self._check:
                             print(
                                 f"STFC copyright missing:'{relative_path}'",
-                                f"Current IBM line:'{file_lines[ibm_idx][:-1]}'",
+                                f"Current IBM line:'{line.strip()}'",
                                 f"Correct STFC line:'{stfc_line[:-1]}'",
                             )
                         file_with_invalid_year = True
                         line_changes.append(("insert", stfc_idx, stfc_line))
                 else:
                     stfc_start_year, _ = get_years(file_lines[stfc_idx])
-                    stfc_start_year = max(
-                        self._STFC_COPYRIGHT_YEAR, stfc_start_year, ibm_start_year
-                    )
+                    if (
+                        not stfc_start_year
+                        or not earliest_stfc_year <= stfc_start_year <= last_year
+                    ):
+                        print(f"Invalid STFC start year in '{relative_path}'. Check attribution.")
+                        return file_with_utf8, True, True
                     stfc_line = new_line(self._STFC_COPYRIGHT_STRING, stfc_start_year, last_year)
 
                     if file_lines[stfc_idx] != stfc_line:
