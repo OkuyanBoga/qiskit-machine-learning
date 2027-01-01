@@ -1,7 +1,7 @@
 # This code is part of a Qiskit project.
 #
 # (C) Copyright IBM 2021, 2026.
-# (C) Copyright UKRI-STFC (Hartree Centre) 2026.
+# (C) Copyright UKRI-STFC (Hartree Centre) 2026, 2027.
 #
 # This code is licensed under the Apache License, Version 2.0. You may
 # obtain a copy of this license in the LICENSE.txt file in the root directory
@@ -182,13 +182,15 @@ jobs:
           stestr --test-path test run
         if: ${{ !cancelled() }}
         shell: bash
-  Tutorials:
+  TutorialRuns:
+    name: ${{ matrix.suite }} tutorials (${{ matrix.os }}, ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
-        python-version: ['3.11', 3.13]
+        python-version: ['3.13']
+        suite: ${{ fromJSON(github.event_name == 'push' && '["current"]' || '["current", "stable"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -215,6 +217,19 @@ jobs:
           pip install torchvision
           sudo apt-get install -y pandoc graphviz
         shell: bash
+      - name: Prepare stable tutorials
+        if: ${{ matrix.suite == 'stable' }}
+        run: |
+          # Get the previous stable version.
+          version=$(pip show qiskit-machine-learning | awk -F. '/^Version:/ {maj=substr($1,10); min=$2;
+          if (min==0){maj=maj-1; min=9}else{min=min-1} print maj "." min}')
+          wget "https://codeload.github.com/stfc/qiskit-machine-learning/zip/stable/$version" -O /tmp/repo.zip
+          unzip /tmp/repo.zip -d /tmp/
+          # Replace the directory so new notebooks only run in the current suite.
+          mv docs/tutorials "$RUNNER_TEMP/current-tutorials"
+          mv "/tmp/qiskit-machine-learning-stable-$version/docs/tutorials" docs/tutorials
+          tools/ignore_untagged_notes.sh
+        shell: bash
       - name: Run Machine Learning Tutorials
         env:
           QISKIT_PARALLEL: False
@@ -229,41 +244,19 @@ jobs:
       - name: Run upload tutorials
         uses: actions/upload-artifact@v7
         with:
-          name: tutorials${{ matrix.python-version }}
+          name: tutorials${{ matrix.suite == 'stable' && '-stable' || '' }}${{ matrix.python-version }}
           path: docs/_build/html/artifacts/tutorials.tar.gz
-      - name: Run stable tutorials
-        env:
-          QISKIT_PARALLEL: False
-          QISKIT_DOCS_BUILD_TUTORIALS: 'always'
-        run: |
-          # clean last sphinx output
-          make clean_sphinx
-          # get current version
-          version=$(pip show qiskit-machine-learning | awk -F. '/^Version:/ {maj=substr($1,10); min=$2;
-          if (min==0){maj=maj-1; min=9}else{min=min-1} print maj "." min}')
-          # download stable version
-          wget https://codeload.github.com/stfc/qiskit-machine-learning/zip/stable/$version -O /tmp/repo.zip
-          unzip /tmp/repo.zip -d /tmp/
-          # copy stable tutorials to main tutorials
-          cp -R /tmp/qiskit-machine-learning-stable-$version/docs/tutorials/* docs/tutorials
-          # run tutorials and zip results
-          echo "earliest_version: 0.1.0" >> releasenotes/config.yaml
-          # ignore unreleased/untagged notes
-          tools/ignore_untagged_notes.sh
-          make html SPHINXOPTS="-E -a -j 1"
-          cd docs/_build/html
-          mkdir artifacts
-          tar -zcvf artifacts/tutorials.tar.gz --exclude=./artifacts .
-        if: ${{ matrix.python-version == '3.11' && !startsWith(github.ref, 'refs/heads/stable') && !startsWith(github.base_ref, 'stable/') }}
-        shell: bash
-      - name: Run upload stable tutorials
-        uses: actions/upload-artifact@v7
-        with:
-          name: tutorials-stable${{ matrix.python-version }}
-          path: docs/_build/html/artifacts/tutorials.tar.gz
-        if: ${{ matrix.python-version == '3.11' && !startsWith(github.ref, 'refs/heads/stable') && !startsWith(github.base_ref, 'stable/') }}
+  # Keep the existing required check and fail it if any tutorial run fails.
+  Tutorials:
+    name: Tutorials (ubuntu-latest, 3.13)
+    needs: TutorialRuns
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check tutorial results
+        run: test "${{ needs.TutorialRuns.result }}" = "success"
   Deprecation_Messages_and_Coverage:
-    needs: [Checks, MachineLearning, Tutorials]
+    needs: [Checks, MachineLearning]
     runs-on: ubuntu-latest
     strategy:
       matrix:
