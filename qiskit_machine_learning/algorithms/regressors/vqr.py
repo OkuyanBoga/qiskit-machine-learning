@@ -32,10 +32,9 @@ from .neural_network_regressor import NeuralNetworkRegressor
 class VQR(NeuralNetworkRegressor):
     """A convenient Variational Quantum Regressor implementation."""
 
-    # pylint: disable=too-many-positional-arguments
     def __init__(
         self,
-        num_qubits: int | None = None,
+        *,
         feature_map: QuantumCircuit | None = None,
         ansatz: QuantumCircuit | None = None,
         observable: BaseOperator | None = None,
@@ -44,14 +43,11 @@ class VQR(NeuralNetworkRegressor):
         warm_start: bool = False,
         initial_point: np.ndarray | None = None,
         callback: Callable[[np.ndarray, float], None] | None = None,
-        *,
         estimator: BaseEstimatorV2 | None = None,
         pass_manager: BasePassManager | None = None,
     ) -> None:
         r"""
         Args:
-            num_qubits: Deprecated. If provided, it must match the number of qubits
-                in each supplied circuit. Otherwise the circuit determines the number of qubits.
             feature_map: The (parametrized) circuit to be used as a feature map for the underlying
                 QNN. If ``None`` the :meth:`~qiskit.circuit.library.zz_feature_map`
                 is used if the number of qubits is larger than 1. For a single qubit regression
@@ -79,8 +75,8 @@ class VQR(NeuralNetworkRegressor):
             pass_manager: The pass manager to transpile the circuits, if necessary.
                 Defaults to ``None``, as some primitives do not need transpiled circuits.
         Raises:
-            QiskitMachineLearningError: If none of ``num_qubits``, ``feature_map`` or ``ansatz``
-                is provided, or their qubit counts disagree.
+            QiskitMachineLearningError: If neither ``feature_map`` nor ``ansatz`` is provided,
+                or their qubit counts disagree.
             ValueError: if the type of the observable is not compatible with ``estimator``.
         """
         if observable is not None and not isinstance(observable, BaseOperator):
@@ -92,7 +88,7 @@ class VQR(NeuralNetworkRegressor):
         self._estimator = estimator
 
         num_qubits, feature_map, ansatz = derive_num_qubits_feature_map_ansatz(
-            num_qubits, feature_map, ansatz
+            feature_map=feature_map, ansatz=ansatz
         )
 
         # construct circuit

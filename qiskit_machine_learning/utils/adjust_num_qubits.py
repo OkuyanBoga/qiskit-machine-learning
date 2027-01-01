@@ -18,7 +18,6 @@ from qiskit import QuantumCircuit
 from qiskit.circuit.library import real_amplitudes, z_feature_map, zz_feature_map
 
 from ..exceptions import QiskitMachineLearningError
-from ..utils.deprecation import issue_deprecation_msg
 
 
 def _num_virtual_qubits(circuit: QuantumCircuit) -> int:
@@ -29,20 +28,20 @@ def _num_virtual_qubits(circuit: QuantumCircuit) -> int:
 
 
 def derive_num_qubits_feature_map_ansatz(
-    num_qubits: int | None = None,
+    *,
     feature_map: QuantumCircuit | None = None,
     ansatz: QuantumCircuit | None = None,
 ) -> tuple[int, QuantumCircuit, QuantumCircuit]:
     """
     Derive the number of qubits and construct any missing circuits.
 
-    The supplied qubit counts must agree. If the feature map is omitted, use
+    Supply at least one circuit. If both are given, their qubit counts must agree.
+    If the feature map is omitted, use
     :func:`~qiskit.circuit.library.z_feature_map` for one qubit or
     :func:`~qiskit.circuit.library.zz_feature_map` otherwise. The default ansatz is
     :func:`~qiskit.circuit.library.real_amplitudes`.
 
     Args:
-        num_qubits: Number of qubits (deprecated).
         feature_map: A feature map.
         ansatz: An ansatz.
 
@@ -52,62 +51,18 @@ def derive_num_qubits_feature_map_ansatz(
     Raises:
         QiskitMachineLearningError: If no argument is supplied or the qubit counts disagree.
     """
-    candidates = {}
-
-    if feature_map is not None:
-        candidates["feature_map"] = feature_map.num_qubits
-    if ansatz is not None:
-        candidates["ansatz"] = ansatz.num_qubits
-    if num_qubits is not None:
-        candidates["num_qubits"] = num_qubits
-
-    if not candidates:
-        raise QiskitMachineLearningError(
-            "Unable to determine number of qubits: "
-            "provide `num_qubits` (int), `feature_map` (QuantumCircuit), "
-            "or `ansatz` (QuantumCircuit)."
-        )
-
-    if len(set(candidates.values())) > 1:
-        counts = ", ".join(f"{name}={count}" for name, count in candidates.items())
-        raise QiskitMachineLearningError(
-            f"Inconsistent qubit counts ({counts}). All supplied qubit counts must match."
-        )
-
-    if num_qubits is not None:
-        issue_deprecation_msg(
-            msg="The num_qubits argument is deprecated",
-            version="0.9.1",
-            remedy="Pass a feature_map or ansatz with the desired number of qubits instead.",
-            period="6 months",
-        )
-
-    width = next(iter(candidates.values()))
     if feature_map is None:
+        if ansatz is None:
+            raise QiskitMachineLearningError("Provide a feature map or an ansatz.")
+        width = ansatz.num_qubits
         feature_map = z_feature_map(width) if width == 1 else zz_feature_map(width)
+    elif ansatz is not None and feature_map.num_qubits != ansatz.num_qubits:
+        raise QiskitMachineLearningError(
+            "The feature map and ansatz must have the same number of qubits "
+            f"(feature_map={feature_map.num_qubits}, ansatz={ansatz.num_qubits})."
+        )
+
     if ansatz is None:
-        ansatz = real_amplitudes(width)
+        ansatz = real_amplitudes(feature_map.num_qubits)
 
-    return width, feature_map, ansatz
-
-
-# pylint: disable=unused-argument
-def _adjust_num_qubits(circuit: QuantumCircuit, circuit_name: str, num_qubits: int) -> None:
-    """
-    Tries to adjust the number of qubits of the circuit by trying to set ``num_qubits`` properties.
-
-    Args:
-        circuit: A circuit to adjust.
-        circuit_name: A circuit name, used in the error description.
-        num_qubits: A number of qubits to set.
-
-    Raises:
-        QiskitMachineLearningError: if number of qubits can't be adjusted.
-
-    """
-    issue_deprecation_msg(
-        msg="No longer in use",
-        version="0.9.0",
-        remedy="Check ",
-        period="0 months",
-    )
+    return feature_map.num_qubits, feature_map, ansatz
