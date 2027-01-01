@@ -155,7 +155,7 @@ class CopyrightChecker:
                 if relative_path in self._changed_files:
                     last_year = self._current_year
                 else:
-                    # A new, untracked file has no Git history yet.
+                    # A new file has no Git history yet.
                     last_year = self._get_file_last_year(relative_path) or self._current_year
 
                 stfc_idx = idx
