@@ -1,7 +1,7 @@
 # This code is part of a Qiskit project.
 #
 # (C) Copyright IBM 2021, 2026.
-# (C) Copyright UKRI-STFC (Hartree Centre) 2024, 2026.
+# (C) Copyright UKRI-STFC (Hartree Centre) 2024, 2027.
 #
 # This code is licensed under the Apache License, Version 2.0. You may
 # obtain a copy of this license in the LICENSE.txt file in the root directory
@@ -14,6 +14,7 @@
 """A connector to use Qiskit (Quantum) Neural Networks as PyTorch modules."""
 
 from __future__ import annotations
+from copy import deepcopy
 from typing import Any, cast
 from string import ascii_lowercase
 import numpy as np
@@ -21,6 +22,7 @@ import numpy as np
 import qiskit_machine_learning.optionals as _optionals
 from ..exceptions import QiskitMachineLearningError
 from ..neural_networks import NeuralNetwork
+from ..utils._quantum_inputs import QuantumInputs, is_quantum_sample
 
 if _optionals.HAS_TORCH:
     import torch
@@ -133,14 +135,18 @@ class _TorchNNFunction(Function):
     # the abstract ones in the parent class.
     @staticmethod
     def forward(
-        ctx: Any, input_data: Tensor, weights: Tensor, neural_network: NeuralNetwork, sparse: bool
+        ctx: Any,
+        input_data: Tensor | QuantumInputs,
+        weights: Tensor,
+        neural_network: NeuralNetwork,
+        sparse: bool,
     ) -> Tensor:
         """
         Perform the forward pass.
 
         Args:
             ctx: Context object to store information for backward computation.
-            input_data (Tensor): Input tensor to the neural network.
+            input_data: Input tensor or fixed quantum preparations.
             weights (Tensor): Weights tensor for the neural network.
             neural_network (NeuralNetwork): Neural network instance to perform forward computation.
             sparse (bool): Flag indicating whether the computation should be sparse.
@@ -154,19 +160,23 @@ class _TorchNNFunction(Function):
             RuntimeError: If TorchConnector is configured as sparse but the neural network is not
                 sparse.
         """
-        if input_data.shape[-1] != neural_network.num_inputs:
+        tensor = input_data if isinstance(input_data, Tensor) else None
+        if tensor is None and neural_network.num_inputs:
+            raise QiskitMachineLearningError("Use a tensor for a QNN with input_params.")
+        if tensor is not None and tensor.shape[-1] != neural_network.num_inputs:
             raise QiskitMachineLearningError(
-                f"Invalid input dimension! Received {input_data.shape} and "
+                f"Invalid input dimension! Received {tensor.shape} and "
                 + f"expected input compatible to {neural_network.num_inputs}"
             )
 
         ctx.neural_network = neural_network
         ctx.sparse = sparse
-        ctx.save_for_backward(input_data, weights)
-
-        result = neural_network.forward(
-            input_data.detach().cpu().numpy(), weights.detach().cpu().numpy()
-        )
+        ctx.save_for_backward(tensor, weights)
+        # Keep the preparations used for this pass even if the caller reuses the batch.
+        ctx.samples = deepcopy(input_data) if tensor is None else None
+        ctx.single = tensor.ndim == 1 if tensor is not None else is_quantum_sample(input_data)
+        data = tensor.detach().cpu().numpy() if tensor is not None else ctx.samples
+        result = neural_network.forward(data, weights.detach().cpu().numpy())
         if ctx.sparse:
             if not neural_network.sparse:
                 raise RuntimeError(
@@ -190,11 +200,10 @@ class _TorchNNFunction(Function):
                 result = cast(SparseArray, result).todense()
             result_tensor = torch.as_tensor(result, dtype=torch.float)
 
-        if len(input_data.shape) == 1:
+        if ctx.single:
             result_tensor = result_tensor[0]
 
-        result_tensor = result_tensor.to(input_data.device)
-        return result_tensor
+        return result_tensor.to(tensor.device if tensor is not None else weights.device)
 
     @staticmethod
     def backward(ctx: Any, grad_output: Tensor) -> tuple:  # type: ignore[override]
@@ -218,23 +227,22 @@ class _TorchNNFunction(Function):
         input_data, weights = ctx.saved_tensors
         neural_network = ctx.neural_network
 
-        if input_data.shape[-1] != neural_network.num_inputs:
+        if input_data is not None and input_data.shape[-1] != neural_network.num_inputs:
             raise QiskitMachineLearningError(
                 f"Invalid input dimension! Received {input_data.shape} and "
                 + f" expected input compatible to {neural_network.num_inputs}"
             )
 
         # ensure same shape for single observations and batch mode
-        n_batch_dims = input_data.ndim - 1
-        if n_batch_dims == 0:
+        n_batch_dims = input_data.ndim - 1 if input_data is not None else 1
+        if ctx.single:
             grad_output = grad_output.unsqueeze(0)
         if ctx.sparse:
             grad_output = grad_output.to_sparse().coalesce()
 
         # evaluate QNN gradient
-        input_grad, weights_grad = neural_network.backward(
-            input_data.detach().cpu().numpy(), weights.detach().cpu().numpy()
-        )
+        data = input_data.detach().cpu().numpy() if input_data is not None else ctx.samples
+        input_grad, weights_grad = neural_network.backward(data, weights.detach().cpu().numpy())
         if input_grad is not None:
             signature = _get_einsum_signature(input_grad.ndim, n_batch_dims=n_batch_dims)
             if ctx.sparse:
@@ -340,9 +348,8 @@ class TorchConnector(Module):
         """
         Args:
             neural_network (NeuralNetwork): The neural network to be connected to PyTorch.
-                Note: `input_gradients` must be set to `True` in the neural network
-                initialization before passing it to the `TorchConnector` for gradient
-                computations to work properly during training.
+                Enable ``input_gradients`` to propagate gradients to a preceding tensor
+                layer. Fixed quantum samples only require gradients of the QNN weights.
             initial_weights (np.ndarray | Tensor | None): The initial weights to start
                 training the network. If this is None, the initial weights are chosen
                 uniformly at random from :math:`[-1, 1]`.
@@ -415,20 +422,18 @@ class TorchConnector(Module):
         """
         return self._sparse
 
-    def forward(self, input_data: Tensor | None = None) -> Tensor:
+    def forward(self, input_data: Tensor | QuantumInputs | None = None) -> Tensor:
         """
         Forward pass. Defaults to an empty tensor if `input_data` is `None`.
 
 
         Args:
-            input_data (Tensor | None): Data to be evaluated.
+            input_data: A tensor or quantum preparations accepted by the QNN.
+                A single preparation returns one output. A sequence retains the batch axis.
 
         Returns:
             Tensor: Result of the forward pass of this model.
         """
-        if input_data is None:
-            input_ = torch.zeros(0)
-        else:
-            input_ = input_data
+        input_ = torch.zeros(0) if input_data is None else input_data
 
         return _TorchNNFunction.apply(input_, self._weights, self._neural_network, self._sparse)

@@ -1,7 +1,7 @@
 # This code is part of a Qiskit project.
 #
 # (C) Copyright IBM 2022, 2026.
-# (C) Copyright UKRI-STFC (Hartree Centre) 2024, 2026.
+# (C) Copyright UKRI-STFC (Hartree Centre) 2024, 2027.
 #
 # This code is licensed under the Apache License, Version 2.0. You may
 # obtain a copy of this license in the LICENSE.txt file in the root directory
@@ -171,8 +171,9 @@ class SamplerQNN(NeuralNetwork):
     ):
         r"""
         Args:
-            circuit: The parametrized quantum
-                circuit that generates the samples of this network.
+            circuit: The parametrized circuit that generates the samples. For quantum
+                inputs, pass the logical trainable circuit and leave ``input_params``
+                unset. Each sample prepares the state before this circuit.
             sampler: The sampler primitive used to compute the neural network's results. If
                 ``None`` is given, a default instance of the reference sampler defined by
                 :class:`~qiskit_machine_learning.primitives.Sampler` will be used.
@@ -188,11 +189,10 @@ class SamplerQNN(NeuralNetwork):
             gradient: An optional sampler gradient to be used for the backward pass. If ``None`` is
                 given, a default instance of
                 :class:`~qiskit_machine_learning.gradients.ParamShiftSamplerGradient` will be used.
-            input_gradients: Determines whether to compute gradients with respect to input data. Note
-                that this parameter is ``False`` by default, and must be explicitly set to ``True``
-                for a proper gradient computation when using
-                :class:`~qiskit_machine_learning.connectors.TorchConnector`.
+            input_gradients: Enable gradients for numeric inputs, for example when a
+                preceding PyTorch layer is trainable. Quantum preparations are fixed.
             pass_manager: The pass manager to transpile the circuits, if necessary.
+                For quantum inputs, it compiles each preparation with the trainable circuit.
                 Defaults to ``None``, as some primitives do not need transpiled circuits.
         Raises:
             QiskitMachineLearningError: Invalid parameter values.
@@ -202,12 +202,13 @@ class SamplerQNN(NeuralNetwork):
             sampler = Sampler()
 
         self.sampler = sampler
+        self._pass_manager = pass_manager
+        use_logical_gradient = gradient is None
         logical_circuit = None
         if circuit.layout is None and pass_manager is not None:
             if not circuit.num_clbits:
                 circuit = circuit.measure_all(inplace=False)
-            if gradient is None:
-                # Parameter shifts are transpiled by the default gradient's pass manager.
+            if use_logical_gradient or not input_params:
                 logical_circuit = circuit
             circuit = pass_manager.run(circuit)
         self.num_virtual_qubits = _num_virtual_qubits(circuit)
@@ -242,9 +243,11 @@ class SamplerQNN(NeuralNetwork):
             circuit.measure_all()
         self._circuit = self._reparameterize_circuit(circuit, input_params, weight_params)
         if logical_circuit is not None:
-            self._gradient_circuit = self._reparameterize_circuit(
+            self._logical_circuit = self._reparameterize_circuit(
                 logical_circuit, input_params, weight_params
             )
+            if use_logical_gradient:
+                self._gradient_circuit = self._logical_circuit
         self._readout_bits = None
         if circuit.num_clbits > self.num_virtual_qubits:
             # A register may have unused slots, or include physical ancillas.
@@ -358,8 +361,6 @@ class SamplerQNN(NeuralNetwork):
         else:
             prob = np.zeros((num_samples, *self._output_shape))
 
-        pub = result[0]
-
         def _key_to_int(k):
             """helper: convert key to integer index robustly"""
             if isinstance(k, (int, np.integer)):
@@ -382,9 +383,12 @@ class SamplerQNN(NeuralNetwork):
             return int(k)
 
         # Register bits are classical. A physical layout does not renumber them.
-        data = pub.join_data()
+        data = result[0].join_data()
         for i in range(num_samples):
-            counts = data.get_counts(i) if data.shape else data.get_counts()
+            if i and len(result) > 1:
+                data = result[i].join_data()
+            index = i if len(result) == 1 else 0
+            counts = data.get_counts(index) if data.shape else data.get_counts()
             shots = sum(counts.values())
             if not shots:
                 continue
@@ -469,9 +473,9 @@ class SamplerQNN(NeuralNetwork):
         """
         Forward pass of the network.
         """
-        parameter_values, num_samples = self._preprocess_forward(input_data, weights)
-
-        job = self.sampler.run([(self._circuit, parameter_values[:num_samples])])
+        circuits, values, num_samples = self._circuit_batch(self._circuit, input_data, weights)
+        bindings = [values] if len(circuits) == 1 else values
+        job = self.sampler.run(list(zip(circuits, bindings)))
         try:
             results = job.result()
         except Exception as exc:
@@ -486,18 +490,21 @@ class SamplerQNN(NeuralNetwork):
     ) -> tuple[np.ndarray | SparseArray | None, np.ndarray | SparseArray | None]:
         """Backward pass of the network."""
         # prepare parameters in the required format
-        parameter_values, num_samples = self._preprocess_forward(input_data, weights)
+        circuit = getattr(self, "_gradient_circuit", self._circuit)
+        circuits, parameter_values, num_samples = self._circuit_batch(
+            circuit, input_data, weights, for_gradient=True
+        )
+        if len(circuits) == 1:
+            circuits = circuits * num_samples
 
         input_grad, weights_grad = None, None
 
         if np.prod(parameter_values.shape) > 0:
-            circuit = getattr(self, "_gradient_circuit", self._circuit)
-            circuits = [circuit] * num_samples
             job = None
             if self._input_gradients:
                 job = self.gradient.run(circuits, parameter_values)  # type: ignore[arg-type]
             elif len(parameter_values[0]) > self._num_inputs:
-                params = [circuit.parameters[self._num_inputs :]] * num_samples
+                params = [circuits[0].parameters[self._num_inputs :]] * num_samples
                 job = self.gradient.run(
                     circuits, parameter_values, parameters=params  # type: ignore[arg-type]
                 )

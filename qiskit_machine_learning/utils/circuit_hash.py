@@ -1,7 +1,7 @@
 # This code is part of a Qiskit project.
 #
 # (C) Copyright IBM 2025, 2026.
-# (C) Copyright UKRI-STFC (Hartree Centre) 2025, 2026.
+# (C) Copyright UKRI-STFC (Hartree Centre) 2025, 2027.
 #
 # This code is licensed under the Apache License, Version 2.0. You may
 # obtain a copy of this license in the LICENSE.txt file in the root directory
@@ -16,7 +16,14 @@ import json
 import hashlib
 from typing import Any
 import numpy as np
-from qiskit.circuit import QuantumCircuit, Parameter, ParameterExpression
+from qiskit.circuit import Instruction, QuantumCircuit, Parameter, ParameterExpression
+from qiskit.circuit.library import Initialize, StatePreparation, UnitaryGate
+from qiskit.circuit.library.standard_gates import get_standard_gate_name_mapping
+
+# These operations are fully specified by their name and parameters. Avoid synthesizing
+# a state preparation or a unitary just to identify it in the gradient cache.
+_BASIC_OPERATIONS = {op.base_class for op in get_standard_gate_name_mapping().values()}
+_BASIC_OPERATIONS.update((Initialize, StatePreparation, UnitaryGate))
 
 
 def _param_to_jsonable(p: Any) -> Any:
@@ -29,17 +36,17 @@ def _param_to_jsonable(p: Any) -> Any:
         names = sorted(par.name for par in p.parameters)
         return {"type": "ParameterExpression", "expr": str(p), "params": names}
 
-    # Numpy scalars
-    if isinstance(p, np.number):
-        return float(p)
-
-    # Plain numbers
-    if isinstance(p, (int, float)):
-        return float(p)
-
-    # Complex numbers
-    if isinstance(p, complex):
+    if isinstance(p, np.ndarray):
+        # NumPy can hide differences when displaying large matrices.
+        return {
+            "shape": p.shape,
+            "dtype": p.dtype.str,
+            "data": hashlib.sha256(p.tobytes()).hexdigest(),
+        }
+    if isinstance(p, (complex, np.complexfloating)):
         return {"type": "complex", "re": float(p.real), "im": float(p.imag)}
+    if isinstance(p, (int, float, np.number)):
+        return float(p)
 
     # Fallback: stable string form
     return {"type": type(p).__name__, "repr": repr(p)}
@@ -66,10 +73,15 @@ def circuit_cache_key(circ: QuantumCircuit) -> str:
 
     ops = []
     for inst in circ.data:
-        name = inst.operation.name
+        op = inst.operation
+        name = op.name
         qinds = [q_index[q] for q in inst.qubits]
         cinds = [c_index[c] for c in inst.clbits]
-        params = [_param_to_jsonable(p) for p in getattr(inst.operation, "params", ())]
+        params = [_param_to_jsonable(p) for p in getattr(op, "params", ())]
+        # Composite operations can have identical names and parameters but different definitions.
+        if isinstance(op, Instruction) and op.base_class not in _BASIC_OPERATIONS:
+            if op.definition is not None:
+                params.append({"definition": circuit_cache_key(op.definition)})
         ops.append({"name": name, "q": qinds, "c": cinds, "params": params})
 
     meta = {

@@ -1,7 +1,7 @@
 # This code is part of a Qiskit project.
 #
 # (C) Copyright IBM 2020, 2026.
-# (C) Copyright UKRI-STFC (Hartree Centre) 2024, 2026.
+# (C) Copyright UKRI-STFC (Hartree Centre) 2024, 2027.
 #
 # This code is licensed under the Apache License, Version 2.0. You may
 # obtain a copy of this license in the LICENSE.txt file in the root directory
@@ -22,8 +22,10 @@ from typing import Sequence
 import numpy as np
 
 from qiskit.circuit import Parameter, ParameterVector, QuantumCircuit
+from qiskit.quantum_info import DensityMatrix, Statevector
 import qiskit_machine_learning.optionals as _optionals
 from ..exceptions import QiskitMachineLearningError
+from ..utils._quantum_inputs import QuantumInputs, preparation, quantum_samples
 
 if _optionals.HAS_SPARSE:
     # pylint: disable=import-error
@@ -148,6 +150,66 @@ class NeuralNetwork(ABC):
 
         return input_, shape
 
+    def _prepare_inputs(self, input_data):
+        """Keep numeric batches intact. Expand mixed states into weighted pure preparations."""
+        samples = quantum_samples(input_data, getattr(self, "num_virtual_qubits", None))
+        if samples is None:
+            inputs, shape = self._validate_input(input_data)
+            return inputs, shape, None
+        if self.num_inputs:
+            raise QiskitMachineLearningError(
+                "Quantum samples require a circuit without input_params."
+            )
+
+        circuits = []
+        groups = []
+        for sample in samples:
+            if isinstance(sample, DensityMatrix):
+                values, vectors = np.linalg.eigh(sample.data)
+                components = [(p, Statevector(v)) for p, v in zip(values, vectors.T) if p > 0]
+            else:
+                components = [(1.0, sample)]
+            groups.append([(len(circuits) + i, p) for i, (p, _) in enumerate(components)])
+            circuits.extend(preparation(state) for _, state in components)
+        inputs = np.fromiter(circuits, dtype=object)
+        return inputs, (len(samples), 1), groups if len(inputs) != len(samples) else None
+
+    @staticmethod
+    def _combine_mixtures(values, groups):
+        """Expectations, outcome probabilities and their weight derivatives are linear in rho."""
+        if groups is None or values is None:
+            return values
+        return np.stack([sum(p * values[i] for i, p in group) for group in groups])
+
+    def _circuit_batch(
+        self,
+        circuit: QuantumCircuit,
+        input_data: np.ndarray | None,
+        weights: np.ndarray | None,
+        *,
+        for_gradient: bool = False,
+    ) -> tuple[list[QuantumCircuit], np.ndarray, int]:
+        """Use one vectorized circuit for numeric data or one circuit per preparation."""
+        if input_data is not None and input_data.dtype == object:
+            circuit = getattr(self, "_logical_circuit", circuit)
+            if circuit.layout is not None:
+                raise QiskitMachineLearningError(
+                    "Pass the logical ansatz and a pass manager for quantum inputs."
+                )
+            if weights is None and self.num_weights:
+                raise QiskitMachineLearningError("Provide weights for the ansatz.")
+            circuits = [circuit.compose(prep, front=True) for prep in input_data]
+            # Parameter shift transpiles its own circuits after shifting.
+            manager = getattr(self, "_pass_manager", None)
+            if manager is not None and not for_gradient:
+                circuits = manager.run(circuits)
+            values = np.broadcast_to(
+                [] if weights is None else weights, (len(circuits), self.num_weights)
+            )
+            return circuits, values, len(circuits)
+        values, num_samples = self._preprocess_forward(input_data, weights)
+        return [circuit], values, num_samples
+
     def _preprocess_forward(
         self,
         input_data: np.ndarray | None,
@@ -212,23 +274,25 @@ class NeuralNetwork(ABC):
 
     def forward(
         self,
-        input_data: float | list[float] | np.ndarray | None,
+        input_data: float | list[float] | np.ndarray | QuantumInputs | None,
         weights: float | list[float] | np.ndarray | None,
     ) -> np.ndarray | SparseArray:
         """Forward pass of the network.
 
         Args:
-            input_data: input data of the shape (num_inputs). In case of a single scalar input it is
-                directly cast to and interpreted like a one-element array.
+            input_data: Numeric features, or quantum samples when the QNN circuit has
+                only weights. Each sample may be a bound preparation circuit, a
+                ``(circuit, parameter_values)`` pair, a Statevector or a DensityMatrix.
+                All samples must have the same number of qubits as the circuit.
             weights: trainable weights of the shape (num_weights). In case of a single scalar weight
                 it is directly cast to and interpreted like a one-element array.
         Returns:
             The result of the neural network of the shape (output_shape).
         """
-        input_, shape = self._validate_input(input_data)
+        input_, shape, groups = self._prepare_inputs(input_data)
         weights_ = self._validate_weights(weights)
         output_data = self._forward(input_, weights_)
-        return self._validate_forward_output(output_data, shape)
+        return self._validate_forward_output(self._combine_mixtures(output_data, groups), shape)
 
     @abstractmethod
     def _forward(
@@ -238,14 +302,14 @@ class NeuralNetwork(ABC):
 
     def backward(
         self,
-        input_data: float | list[float] | np.ndarray | None,
+        input_data: float | list[float] | np.ndarray | QuantumInputs | None,
         weights: float | list[float] | np.ndarray | None,
     ) -> tuple[np.ndarray | SparseArray | None, np.ndarray | SparseArray | None]:
         """Backward pass of the network.
 
         Args:
-            input_data: input data of the shape (num_inputs). In case of a
-                single scalar input it is directly cast to and interpreted like a one-element array.
+            input_data: Same as in :meth:`forward`. Quantum samples are fixed inputs.
+                Only the shared weights are differentiated.
             weights: trainable weights of the shape (num_weights). In case of a single scalar weight
             it is directly cast to and interpreted like a one-element array.
         Returns:
@@ -253,12 +317,12 @@ class NeuralNetwork(ABC):
             for input and weights of shape (output_shape, num_input) and
             (output_shape, num_weights), respectively.
         """
-        input_, shape = self._validate_input(input_data)
+        input_, shape, groups = self._prepare_inputs(input_data)
         weights_ = self._validate_weights(weights)
         input_grad, weight_grad = self._backward(input_, weights_)
 
         input_grad_reshaped, weight_grad_reshaped = self._validate_backward_output(
-            input_grad, weight_grad, shape
+            input_grad, self._combine_mixtures(weight_grad, groups), shape
         )
 
         return input_grad_reshaped, weight_grad_reshaped
