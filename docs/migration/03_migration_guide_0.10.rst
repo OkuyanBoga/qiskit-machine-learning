@@ -94,7 +94,7 @@ Training kernels and selecting samples
 * To avoid computing the full kernel matrix at each step, use
   :class:`~qiskit_machine_learning.utils.loss_functions.BatchedSubKernelSVCLoss`
   with ``sub_kernel_size``. Each training fold must contain exactly two classes.
-  The :doc:`subsampling tutorial </tutorials/14_subsampling_quantum_kernel>`
+  Tutorial 14 in the :doc:`tutorial gallery </tutorials/index>`
   shows how to use it with ``CovariantFeatureMap``.
 * To choose a smaller training set before fitting a classifier, use
   :mod:`qiskit_machine_learning.utils.v_information`. Use ``null_circuit``
