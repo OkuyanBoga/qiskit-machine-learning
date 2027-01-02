@@ -436,6 +436,7 @@ physrevlett
 pixelated
 pj
 platt
+pointwise
 polyfit
 postprocess
 powell
@@ -524,6 +525,7 @@ rx
 ry
 rz
 qpy
+sahin
 samplerqnn
 SamplerPub
 SamplerPubLike
@@ -663,7 +665,9 @@ wavefunction
 wikipedia
 wilhelm
 williams
+wisconsin
 woerner
+wolberg
 wrt
 xatol
 xopt

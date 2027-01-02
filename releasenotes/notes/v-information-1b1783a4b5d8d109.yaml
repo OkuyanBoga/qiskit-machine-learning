@@ -1,0 +1,15 @@
+---
+features:
+  - |
+    Added informed sampling for classifiers in
+    :mod:`qiskit_machine_learning.utils.v_information`. Given class probabilities
+    from random initializations and a fixed reference input, use
+    ``pointwise_information`` to score labeled training examples in bits and
+    ``select_subset`` to draw distinct indices with more weight on lower scores.
+    Pass training labels as ``stratify`` to preserve class proportions or
+    also set ``allocation="equal"`` to draw equal counts where possible.
+    ``null_circuit`` prepares a reference input for a quantum circuit.
+    The :doc:`Wisconsin tutorial </tutorials/15_v_information>` uses
+    :class:`~qiskit_machine_learning.neural_networks.SamplerQNN` to select 16
+    examples from 69 candidates and compare informed sampling, uniform sampling
+    and training on the full pool.
